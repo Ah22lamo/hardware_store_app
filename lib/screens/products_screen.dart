@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'dart:convert';
 import '../core/app_colors.dart';
 import '../widgets/product_card.dart';
+import '../models/product_model.dart';
+import '../services/api_service.dart';
+import '../widgets/main_drawer.dart';
 import 'excel_upload_screen.dart';
-import 'settings_screen.dart';
 
 class ProductsScreen extends StatefulWidget {
   const ProductsScreen({super.key});
@@ -15,48 +15,18 @@ class ProductsScreen extends StatefulWidget {
 
 class _ProductsScreenState extends State<ProductsScreen> {
   int selectedCategoryIndex = 0;
-  List<Map<String, dynamic>> allProducts = [];
-  List<Map<String, dynamic>> displayedProducts = [];
-  bool _isLoading = true;
+  String searchQuery = "";
+  late Future<List<Product>> _productsFuture;
 
   @override
   void initState() {
     super.initState();
-    _fetchProducts();
+    _productsFuture = ApiService.fetchProducts();
   }
 
-  Future<void> _fetchProducts() async {
-    try {
-      var url = Uri.parse("http://192.168.1.XX/hardware_api/get_products.php"); // استبدل IP بجهازك
-      var response = await http.get(url);
-
-      if (response.statusCode == 200) {
-        List data = json.decode(response.body);
-        setState(() {
-          allProducts = List<Map<String, dynamic>>.from(data);
-          displayedProducts = allProducts;
-          _isLoading = false;
-        });
-      } else {
-        throw Exception("فشل في جلب البيانات");
-      }
-    } catch (e) {
-      setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("خطأ في الاتصال: $e")),
-      );
-    }
-  }
-
-  void _filterProducts(String query) {
+  void _refreshProducts() {
     setState(() {
-      displayedProducts = allProducts.where((product) {
-        final matchesSearch = product['name'].toLowerCase().contains(query.toLowerCase());
-        final categoryList = ["الكل", "هواتف", "حواسب", "سماعات", "إكسسوارات", "أجهزة ألعاب"];
-        final selectedCategory = categoryList[selectedCategoryIndex];
-        final matchesCategory = (selectedCategory == "الكل") || (product['category'] == selectedCategory);
-        return matchesSearch && matchesCategory;
-      }).toList();
+      _productsFuture = ApiService.fetchProducts();
     });
   }
 
@@ -64,59 +34,122 @@ class _ProductsScreenState extends State<ProductsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
+      drawer: const MainDrawer(),
       appBar: AppBar(
-        title: const Text("متجر الإلكترونيات"),
+        title: const Text("متجر الإلكترونيات", style: TextStyle(fontWeight: FontWeight.bold)),
         centerTitle: true,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        leading: Builder(
+          builder: (context) => IconButton(
+            icon: const Icon(Icons.menu, color: AppColors.primary),
+            onPressed: () => Scaffold.of(context).openDrawer(),
+          ),
+        ),
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : Directionality(
+      body: Directionality(
         textDirection: TextDirection.rtl,
         child: Column(
           children: [
-            _buildSearchBar(),
-            const SizedBox(height: 20),
+            Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: _buildSearchBar(),
+            ),
             _buildCategoryList(),
-            const SizedBox(height: 20),
+            const SizedBox(height: 10),
             Expanded(
-              child: displayedProducts.isEmpty
-                  ? const Center(child: Text("لا توجد نتائج"))
-                  : GridView.builder(
-                itemCount: displayedProducts.length,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
-                  mainAxisSpacing: 15,
-                  crossAxisSpacing: 15,
-                  childAspectRatio: 0.8,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                child: RefreshIndicator(
+                  onRefresh: () async => _refreshProducts(),
+                  child: FutureBuilder<List<Product>>(
+                    future: _productsFuture,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.waiting) {
+                        return const Center(child: CircularProgressIndicator(color: AppColors.primary));
+                      }
+                      if (snapshot.hasError) {
+                        return Center(child: Text("خطأ في الاتصال: ${snapshot.error}", style: const TextStyle(color: Colors.redAccent)));
+                      }
+                      if (!snapshot.hasData || snapshot.data!.isEmpty) {
+                        return const Center(child: Text("لا توجد منتجات حالياً", style: TextStyle(color: Colors.white)));
+                      }
+
+                      final filteredItems = snapshot.data!.where((p) {
+                        final categories = ["الكل", "هواتف", "حواسب", "سماعات", "إكسسوارات"];
+                        bool matchesCategory = (selectedCategoryIndex == 0) || (p.category == categories[selectedCategoryIndex]);
+                        bool matchesSearch = p.name.toLowerCase().contains(searchQuery.toLowerCase());
+                        return matchesCategory && matchesSearch && p.name.isNotEmpty;
+                      }).toList();
+
+                      return GridView.builder(
+                        itemCount: filteredItems.length,
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          mainAxisSpacing: 15,
+                          crossAxisSpacing: 15,
+                          childAspectRatio: 0.82,
+                        ),
+                        itemBuilder: (context, index) {
+                          final product = filteredItems[index];
+                          return Stack(
+                            children: [
+                              ProductCard(
+                                name: product.name,
+                                price: product.price,
+                                stock: product.stock,
+                                imageUrl: product.imageUrl,
+                              ),
+                              Positioned(
+                                top: 5,
+                                left: 5,
+                                child: GestureDetector(
+                                  onTap: () => _showDeleteDialog(product.id),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: const BoxDecoration(color: Colors.redAccent, shape: BoxShape.circle),
+                                    child: const Icon(Icons.close, color: Colors.white, size: 16),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      );
+                    },
+                  ),
                 ),
-                itemBuilder: (context, index) {
-                  return ProductCard(
-                    name: displayedProducts[index]['name'],
-                    price: displayedProducts[index]['price'],
-                    stock: displayedProducts[index]['stock'],
-                    imageUrl: displayedProducts[index]['image_url'],
-                  );
-                },
               ),
             ),
           ],
         ),
+      ),
+      floatingActionButton: FloatingActionButton(
+        backgroundColor: AppColors.primary,
+        onPressed: () {
+          Navigator.push(context, MaterialPageRoute(builder: (context) => const ExcelUploadScreen()));
+        },
+        child: const Icon(Icons.upload_file_rounded, color: Colors.black),
       ),
     );
   }
 
   Widget _buildSearchBar() {
     return TextField(
-      onChanged: (value) => _filterProducts(value),
-      decoration: const InputDecoration(
-        hintText: "ابحث عن اسم الجهاز...",
-        prefixIcon: Icon(Icons.search),
+      onChanged: (value) => setState(() => searchQuery = value),
+      style: const TextStyle(color: Colors.white),
+      decoration: InputDecoration(
+        hintText: "ابحث في المخزون...",
+        prefixIcon: const Icon(Icons.search, color: AppColors.textGrey),
+        filled: true,
+        fillColor: AppColors.fieldFill,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(15), borderSide: BorderSide.none),
       ),
     );
   }
 
   Widget _buildCategoryList() {
-    List<String> categories = ["الكل", "هواتف", "حواسب", "سماعات", "إكسسوارات", "أجهزة ألعاب"];
+    List<String> categories = ["الكل", "هواتف", "حواسب", "سماعات", "إكسسوارات"];
     return SizedBox(
       height: 38,
       child: ListView.builder(
@@ -124,14 +157,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
         itemCount: categories.length,
         itemBuilder: (context, index) {
           return GestureDetector(
-            onTap: () {
-              setState(() {
-                selectedCategoryIndex = index;
-              });
-              _filterProducts("");
-            },
+            onTap: () => setState(() => selectedCategoryIndex = index),
             child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 8),
+              margin: const EdgeInsets.only(left: 10, right: 5),
               padding: const EdgeInsets.symmetric(horizontal: 20),
               decoration: BoxDecoration(
                 color: index == selectedCategoryIndex ? AppColors.primary : AppColors.fieldFill,
@@ -142,12 +170,41 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   categories[index],
                   style: TextStyle(
                     color: index == selectedCategoryIndex ? Colors.black : Colors.white,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
             ),
           );
         },
+      ),
+    );
+  }
+
+  void _showDeleteDialog(String productId) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppColors.fieldFill,
+        title: const Text("حذف المنتج", style: TextStyle(color: Colors.white)),
+        content: const Text("هل أنت متأكد من حذف هذا الجهاز من المخزون؟"),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text("إلغاء")),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              bool success = await ApiService.deleteProduct(productId);
+              if (success) {
+                _refreshProducts();
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text("فشل في حذف المنتج")),
+                );
+              }
+            },
+            child: const Text("حذف", style: TextStyle(color: Colors.redAccent)),
+          ),
+        ],
       ),
     );
   }
